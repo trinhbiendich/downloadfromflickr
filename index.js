@@ -1,19 +1,25 @@
-var request = require("request");
-var cheerio = require("cheerio");
-var fs = require('fs');
-var md5 = require('md5');
-var path = require('path');
-var urlx = require('url');
-var dateFormat = require('dateformat');
+const fs = require('node:fs');
+const path = require('node:path');
+const readline = require('node:readline');
+const { createFlickr } = require('flickr-sdk');
 
-const readline = require('readline').createInterface({
-  input: process.stdin,
-  output: process.stdout
-})
+const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+});
 
-var flickrX = require("flickrapi");
-var apiKey = "3be1f78e4ffd684826b296bb02f03597";
-var apiSecret = "2c59104f7a62cf18";
+function askQuestion(prompt) {
+    return new Promise((resolve) => rl.question(prompt, resolve));
+}
+
+function formatYearMonth(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    return `${year}-${month}`;
+}
+
+var apiKey = process.env.FLICKR_API_KEY || "3be1f78e4ffd684826b296bb02f03597";
+var apiSecret = process.env.FLICKR_API_SECRET || "2c59104f7a62cf18";
 var userId = "nguyenthientri";
 userId = "21593958@N02";
 userId = "avarouge";
@@ -72,8 +78,6 @@ userId = "99002729@N07"; // Robin Huang
 //userId = "91933991@N02"; // Michelle
 //userId = "116135263@N04"; // sawadee's art works
 
-
-
 var pageStart = 1; // default 1
 var firstStart = true;
 
@@ -98,87 +102,136 @@ var concurentDownload = 0;
 var abcObj = null;
 var abcCurPage = null;
 
-var authFile = "auth/" + dateFormat(new Date(), "yyyy-mm") + ".json";
+var authFile = "auth/" + formatYearMonth(new Date()) + ".json";
 
-if(fs.existsSync(authFile)) {
-    console.log("Load config from file");
-    flickrOptions = JSON.parse(fs.readFileSync(authFile, 'utf8'));
-    xx();
-} else {
-    flickrX.authenticate(flickrOptions, function(err, flickr) {
-        if(err) {
-            console.log("can't login");
-        } else {
-            flickrOptions = {
-                api_key: apiKey,
-                secret: apiSecret,
-                user_id: flickr.options.user_id,
-                access_token: flickr.options.access_token,
-                access_token_secret: flickr.options.access_token_secret
-            }
-            fs.writeFileSync(authFile, JSON.stringify(flickrOptions, null, 2) , 'utf-8');
-            xx();
-        }
+function createFlickrClient(options) {
+    if (options.access_token && options.access_token_secret) {
+        return createFlickr({
+            consumerKey: options.api_key,
+            consumerSecret: options.secret,
+            oauthToken: options.access_token,
+            oauthTokenSecret: options.access_token_secret,
+        }).flickr;
+    }
+    return createFlickr(options.api_key).flickr;
+}
+
+async function authenticateWithOAuth(options) {
+    const { oauth } = createFlickr({
+        consumerKey: options.api_key,
+        consumerSecret: options.secret,
+        oauthToken: false,
+        oauthTokenSecret: false,
     });
+
+    const { requestToken, requestTokenSecret } = await oauth.request("oob");
+    const authorizeUrl = oauth.authorizeUrl(requestToken, "read");
+    console.log("Authorize this app by visiting:\n" + authorizeUrl);
+    const verifier = (await askQuestion("Enter the Flickr OAuth verifier code: ")).trim();
+
+    const { oauth: verifyOAuth } = createFlickr({
+        consumerKey: options.api_key,
+        consumerSecret: options.secret,
+        oauthToken: requestToken,
+        oauthTokenSecret: requestTokenSecret,
+    });
+
+    const { nsid, oauthToken, oauthTokenSecret } = await verifyOAuth.verify(verifier);
+    return {
+        api_key: options.api_key,
+        secret: options.secret,
+        user_id: nsid,
+        access_token: oauthToken,
+        access_token_secret: oauthTokenSecret,
+    };
+}
+
+async function main() {
+    fs.mkdirSync("auth", { recursive: true });
+    fs.mkdirSync("bash", { recursive: true });
+    fs.mkdirSync(photoIds, { recursive: true });
+
+    if (fs.existsSync(authFile)) {
+        console.log("Load config from file");
+        flickrOptions = JSON.parse(fs.readFileSync(authFile, 'utf8'));
+        xx();
+    } else {
+        try {
+            flickrOptions = await authenticateWithOAuth(flickrOptions);
+            fs.writeFileSync(authFile, JSON.stringify(flickrOptions, null, 2), 'utf-8');
+            xx();
+        } catch (err) {
+            console.log("can't login", err.message || err);
+            rl.close();
+        }
+    }
 }
 
 function xx() {
-    flickrX.authenticate(flickrOptions, function(error, flickr) {
-        abcObj = flickr;
-        getListPhotos(flickr, pageStart);
-        let xxDe = setInterval(function() {
-            if(imgs.length > 0 && concurentDownload <= 50) {
-                let nextItem = imgs.shift();
-                concurentDownload++;
-                console.log("Status concurent download: " + concurentDownload + " queue : " + imgs.length);
-                downloadNoNeedName (nextItem.source, dataPath, function(){
-                    fs.writeFileSync(nextItem.photoIdFile, "");
-                });
-            } else if(imgs.length > 0){
-                console.log("Status concurent download: " + concurentDownload + " queue : " + imgs.length);
+    const flickr = createFlickrClient(flickrOptions);
+    abcObj = flickr;
+    getListPhotos(flickr, pageStart);
+    setInterval(function () {
+        if (imgs.length > 0 && concurentDownload <= 50) {
+            let nextItem = imgs.shift();
+            concurentDownload++;
+            console.log("Status concurent download: " + concurentDownload + " queue : " + imgs.length);
+            downloadNoNeedName(nextItem.source, dataPath, function () {
+                fs.writeFileSync(nextItem.photoIdFile, "");
+            });
+        } else if (imgs.length > 0) {
+            console.log("Status concurent download: " + concurentDownload + " queue : " + imgs.length);
+        }
+
+        if (concurentDownload > 90) {
+            pause = true;
+            inProcess = false;
+        } else {
+            pause = false;
+            if (!inProcess && !fs.existsSync(pausePath)) {
+                inProcess = true;
+                getListPhotos(abcObj, abcCurPage);
             }
-            
-            if (concurentDownload > 90) {
-                pause = true;
-                inProcess = false;
-            } else {
-                pause = false;
-                if(!inProcess && !fs.existsSync(pausePath)){
-                    inProcess = true;
-                    getListPhotos(abcObj, abcCurPage);
-                }
-            }
-        }, 300);
-    });
+        }
+    }, 300);
 }
 
-function download(url, filename, callback){
-    request.head(url, function(err, res, body){
-        request(url).pipe(fs.createWriteStream(filename)).on('close', callback);
-    });
-};
+async function download(url, filename, callback) {
+    try {
+        const response = await fetch(url);
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status} while downloading ${url}`);
+        }
+        const buffer = Buffer.from(await response.arrayBuffer());
+        await fs.promises.writeFile(filename, buffer);
+        callback();
+    } catch (err) {
+        console.log("Download error: " + (err.message || err));
+        callback(err);
+    }
+}
 
 function downloadNoNeedName(url, folder, callback) {
-    let parsed = urlx.parse(url);
+    let parsed = new URL(url);
     let fileName = folder + path.basename(parsed.pathname);
     fs.appendFileSync('bash/' + userId + '.sh', 'wget "' + url + '" -O ../' + fileName + '\n');
     fs.appendFileSync('bash/' + userId + '.txt', url + '\n');
-    setTimeout(function() {
+    setTimeout(function () {
         callback();
-        if(concurentDownload > 0){
+        if (concurentDownload > 0) {
             concurentDownload = concurentDownload - 1;
         }
     }, 0);
 }
 
 function downloadNoNeedNameBK(url, folder, callback) {
-    let parsed = urlx.parse(url);
+    let parsed = new URL(url);
     let fileName = folder + path.basename(parsed.pathname);
-    
-    setTimeout(function() {
-        download(url, fileName, function() {
+
+    setTimeout(function () {
+        download(url, fileName, function () {
             callback();
-            if(concurentDownload > 0){
+            if (concurentDownload > 0) {
                 concurentDownload = concurentDownload - 1;
             }
         });
@@ -188,95 +241,90 @@ function downloadNoNeedNameBK(url, folder, callback) {
 function getListPhotos(flickrObj, curPage) {
     abcCurPage = curPage;
     dataPath = rootPath + userId + "/";
-    if(!fs.existsSync(dataPath)) {
-        fs.mkdirSync(dataPath);
+    if (!fs.existsSync(dataPath)) {
+        fs.mkdirSync(dataPath, { recursive: true });
     }
-    if((curPage > totalListPhotosPage) && !firstStart) {
+    if ((curPage > totalListPhotosPage) && !firstStart) {
         // toi han
         console.log("Done !!!");
-        readline.question(`The name to download? :`, (name) => {
-          console.log(`Downloading for .. ${name}`)
-          userId = name;
-          readline.close();
-          firstStart = true;
-          getListPhotos(flickrObj, 1);
-        })
-    } else if(!pause && !fs.existsSync(pausePath)){
-        firstStart = false;
-        flickrObj.people.getPhotos({
-            "format" : "json",
-            "api_key" : apiKey,
-            "per_page" : perPage,
-            "authenticated" : true,
-            "page" : curPage,
-            "user_id" : userId
-        }, function(err, result) {
-            if (err) {
-                console.log("Error : " + err);
-                console.log("Retry get list photos.!!");
-                setTimeout(function() {
-                    getListPhotos(flickrObj, curPage);
-                })
-            } else {
-                var obj = result;
-                totalListPhotosPage = Math.ceil((obj.photos.total * 1.0) / perPage);
-                
-                console.log("Current process ===========");
-                console.log("Page : " + curPage + " / " + totalListPhotosPage + " pages");
-                var photos = obj.photos.photo;
-
-                processPhotos(flickrObj, photos, 1, curPage);
-                
+        rl.question(`The name to download? :`, (name) => {
+            const trimmedName = name.trim();
+            if (!trimmedName) {
+                rl.close();
+                return;
             }
+            console.log(`Downloading for .. ${trimmedName}`);
+            userId = trimmedName;
+            firstStart = true;
+            getListPhotos(flickrObj, 1);
+        });
+    } else if (!pause && !fs.existsSync(pausePath)) {
+        firstStart = false;
+        flickrObj("flickr.people.getPhotos", {
+            per_page: perPage,
+            page: curPage,
+            user_id: userId,
+        }).then(function (result) {
+            var obj = result;
+            totalListPhotosPage = Math.ceil((obj.photos.total * 1.0) / perPage);
+
+            console.log("Current process ===========");
+            console.log("Page : " + curPage + " / " + totalListPhotosPage + " pages");
+            var photos = obj.photos.photo || [];
+
+            processPhotos(flickrObj, photos, 0, curPage);
+        }).catch(function (err) {
+            console.log("Error : " + err);
+            console.log("Retry get list photos.!!");
+            setTimeout(function () {
+                getListPhotos(flickrObj, curPage);
+            }, 3000);
         });
     }
 }
 
 function processPhotos(flickrObj, photos, indx, pageOfPhotosList) {
-    if(photos.length == indx) {
+    if (indx >= photos.length) {
         var nextPage = pageOfPhotosList + 1;
         getListPhotos(flickrObj, nextPage);
     } else {
         var curPhoto = photos[indx];
-        if (curPhoto == undefined) {
-
+        if (!curPhoto) {
+            processPhotos(flickrObj, photos, indx + 1, pageOfPhotosList);
+            return;
         }
         console.log("Process for photo with id : " + curPhoto.id);
         var photoIdFile = photoIds + curPhoto.id;
-        if(fs.existsSync(photoIdFile)) {
+        if (fs.existsSync(photoIdFile)) {
             console.log("File exists!");
             processPhotos(flickrObj, photos, indx + 1, pageOfPhotosList);
         } else {
             //console.log("Starting to download!");
-            flickrObj.photos.getSizes({
-                "format" : "json",
-                "api_key" : apiKey,
-                "photo_id" : curPhoto.id,
-                "authenticated" : true
-            }, function(err, result) {
-                if (err) {
-                    console.log("Error. " + err);
-                    console.log("Retry index : " + indx + " now !!!")
-                    setTimeout(function() {
-                        processPhotos(flickrObj, photos, indx, pageOfPhotosList);
-                    }, 3000);
-                } else {
-                    var obj = result;
-                    if(obj.stat == "ok") {
-                        var sizes = obj.sizes.size;
-                        if(sizes.length > 0) {
-                            var lastItem = sizes[sizes.length - 1];
-                            imgs[imgs.length] = {
-                                "source" : lastItem.source,
-                                "photoIdFile" : photoIdFile
-                            };
-                        }
+            flickrObj("flickr.photos.getSizes", {
+                photo_id: curPhoto.id,
+            }).then(function (result) {
+                var obj = result;
+                if (obj.stat == "ok") {
+                    var sizes = obj.sizes.size;
+                    if (sizes.length > 0) {
+                        var lastItem = sizes[sizes.length - 1];
+                        imgs[imgs.length] = {
+                            "source": lastItem.source,
+                            "photoIdFile": photoIdFile
+                        };
                     }
-                    
-                    processPhotos(flickrObj, photos, indx + 1, pageOfPhotosList);
                 }
+
+                processPhotos(flickrObj, photos, indx + 1, pageOfPhotosList);
+            }).catch(function (err) {
+                console.log("Error. " + err);
+                console.log("Retry index : " + indx + " now !!!");
+                setTimeout(function () {
+                    processPhotos(flickrObj, photos, indx, pageOfPhotosList);
+                }, 3000);
             });
         }
     }
 }
 
+main();

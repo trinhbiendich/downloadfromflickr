@@ -1,22 +1,18 @@
 {
   "name": "flickrdownload",
   "version": "1.0.0",
-  "description": "",
+  "description": "Node.js CLI utility for bulk-exporting and downloading full-resolution photos from Flickr user photostreams via the Flickr API.",
   "main": "index.js",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node index.js",
+    "test": "node --check index.js && node --check test.js"
   },
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
-    "cheerio": "^1.0.0-rc.2",
-    "dateformat": "^3.0.3",
-    "flickrapi": "^0.6.0",
-    "fs": "0.0.1-security",
-    "md5": "^2.2.1",
-    "passport-flickr": "^0.2.0",
-    "path": "^0.12.7",
-    "request": "^2.88.0",
-    "url": "^0.11.0"
+    "flickr-sdk": "^7.1.0"
   }
 }
